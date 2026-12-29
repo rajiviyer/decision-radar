@@ -1,0 +1,6 @@
+2026-12-29 — Windows, Python 3.12.6
+Command: python -m pytest -q
+.....                                                                    [100%]
+5 passed in 10.27s
+
+The tests use an in-process FastMCP client; this is not a visual host or live internet test.
