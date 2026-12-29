@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import time
 import uuid
 
 import pytest
@@ -25,7 +26,10 @@ def test_container_stdio_persistence_permissions_and_source_safety():
     subprocess.run(['docker', 'volume', 'create', volume], check=True, capture_output=True, timeout=30)
 
     def client(writable=False, allowlist=''):
-        args = ['run', '--rm', '-i', '--mount', f'type=volume,source={volume},target=/data']
+        args = [
+            'run', '--rm', '-i', '--label', f'decision-radar-test-id={volume}',
+            '--mount', f'type=volume,source={volume},target=/data',
+        ]
         if writable:
             args.extend(['-e', 'RADAR_WRITABLE=1'])
         if allowlist:
@@ -73,4 +77,20 @@ def test_container_stdio_persistence_permissions_and_source_safety():
     try:
         asyncio.run(check())
     finally:
-        subprocess.run(['docker', 'volume', 'rm', volume], check=True, capture_output=True, timeout=30)
+        # Closing a stdio client may terminate the Docker CLI before its server
+        # container exits. Remove only containers labeled with this test's UUID.
+        deadline = time.monotonic() + 20
+        while True:
+            containers = subprocess.run(
+                ['docker', 'ps', '-aq', '--filter', f'label=decision-radar-test-id={volume}'],
+                check=True, capture_output=True, text=True, timeout=30,
+            ).stdout.split()
+            if containers:
+                # --rm can remove a container between listing and this call.
+                subprocess.run(['docker', 'rm', '-f', *containers], capture_output=True, timeout=30)
+            removed = subprocess.run(['docker', 'volume', 'rm', volume], capture_output=True, text=True, timeout=30)
+            if removed.returncode == 0:
+                break
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f'Could not remove the test volume: {removed.stderr.strip()}')
+            time.sleep(0.25)
