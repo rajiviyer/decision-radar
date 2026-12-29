@@ -3,8 +3,9 @@ import os
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Literal
 from filelock import FileLock
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 
 def now():
@@ -23,6 +24,38 @@ class Value(BaseModel):
     period: str = Field(min_length=1, max_length=40)
 
 
+class Observation(BaseModel):
+    """A successfully retrieved observation, including its provenance."""
+
+    model_config = ConfigDict(extra="forbid")
+    source_url: str = Field(min_length=1, max_length=2000)
+    fetched_at: str
+    status: Literal["ok"]
+    http_status: Literal[200]
+    value: Value
+    excerpt: str = Field(min_length=1, max_length=4096)
+    extraction_method: str = Field(min_length=1, max_length=200)
+
+    @field_validator("fetched_at")
+    @classmethod
+    def utc_timestamp(cls, value):
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            if parsed.utcoffset() != timezone.utc.utcoffset(parsed):
+                raise ValueError()
+        except (ValueError, TypeError):
+            raise ValueError("fetched_at must be a UTC timestamp")
+        return value
+
+
+class AuditEvent(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["create", "update"]
+    actor: str = Field(min_length=1)
+    timestamp: str = Field(min_length=1)
+    changed_fields: list[str]
+
+
 class Assumption(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,64}$")
@@ -30,8 +63,14 @@ class Assumption(BaseModel):
     baseline: Value
     source_url: str = Field(min_length=1, max_length=2000)
     baseline_date: str
-    observation: dict | None = None
+    observation: Observation | None = None
     review_note: str = Field(default="", max_length=2000)
+
+    @model_validator(mode="after")
+    def observation_source_matches(self):
+        if self.observation and self.observation.source_url != self.source_url:
+            raise ValueError("observation source must match the configured source")
+        return self
 
 
 class DecisionInput(BaseModel):
@@ -43,6 +82,12 @@ class DecisionInput(BaseModel):
     status: str = Field(default="active", pattern=r"^(active|closed)$")
     review_date: str = ""
     assumptions: list[Assumption] = Field(min_length=1, max_length=50)
+
+    @model_validator(mode="after")
+    def unique_assumption_ids(self):
+        if len({a.id for a in self.assumptions}) != len(self.assumptions):
+            raise ValueError("assumption IDs must be unique")
+        return self
 
 
 def compare(baseline, observation):
@@ -75,6 +120,8 @@ class Store:
                 DecisionInput.model_validate({k: v for k, v in item.items() if k in DecisionInput.model_fields})
                 if not isinstance(item["version"], int) or not isinstance(item["audit"], list):
                     raise ValueError()
+                for event in item["audit"]:
+                    AuditEvent.model_validate(event)
             return data
         except (ValueError, KeyError, TypeError, ValidationError):
             raise RadarError("STORE_CORRUPT: Store is invalid. Restore it from a backup; it was not reset.")
@@ -115,8 +162,6 @@ class Store:
             item = DecisionInput.model_validate(decision).model_dump()
         except ValidationError:
             raise RadarError("INVALID_INPUT: Decision data is invalid. Check required fields and value formats.")
-        if len({a['id'] for a in item['assumptions']}) != len(item['assumptions']):
-            raise RadarError("INVALID_INPUT: Assumption IDs must be unique.")
         with self.lock:
             data = self._read()
             if item['id'] in data['decisions'] or any(t['decision_id'] == item['id'] for t in data['tombstones']):
@@ -144,6 +189,13 @@ class Store:
                 candidate = DecisionInput.model_validate(candidate).model_dump()
             except ValidationError:
                 raise RadarError("INVALID_INPUT: Patch is invalid. Check field formats.")
+            original = {a['id']: a for a in item['assumptions']}
+            updated = {a['id']: a for a in candidate['assumptions']}
+            if not original.keys() <= updated.keys():
+                raise RadarError("INVALID_INPUT: Existing assumptions cannot be removed or renamed.")
+            for assumption_id, assumption in original.items():
+                if any(assumption[field] != updated[assumption_id][field] for field in ('baseline', 'baseline_date', 'source_url')):
+                    raise RadarError("INVALID_INPUT: Existing baselines and their source and date cannot be changed.")
             stamp = now()
             item.update(candidate)
             item.update(version=expected_version+1, updated_at=stamp)

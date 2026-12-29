@@ -35,6 +35,8 @@ The fetcher accepts only exact allowlisted HTTPS URLs without credentials, query
 
 The store uses a lock, atomic replacement and optimistic version checks. It is intended for a single local user, not a multi-tenant service. Keep local data and credentials out of Git. The dashboard shows the last **saved** observation; a failed transient fetch does not replace it. It does not yet provide an interactive preview, source health history, or a failure overlay.
 
+Existing assumption IDs, baseline values, baseline dates, and source URLs are immutable. Updates may add assumptions and change review notes or save successful observations, but cannot remove or rename an existing assumption; to record a different baseline or source, add a new assumption with a new ID. Saved observations must contain a complete value, source, UTC timestamp, successful HTTP status, excerpt and extraction method, and the source must match the assumption. Validation checks the supplied provenance's format and consistency; it does not prove that a caller actually fetched the source. A store containing malformed observations or audit events is reported as corrupt and is not reset or automatically migrated; restore or repair it from a trusted backup.
+
 ## Demo prompt
 
 > Review our Orbit Cloud vendor decision. Check the pricing source against the recorded assumption, prepare and save a review update with my approval, and show the Decision Radar dashboard.
