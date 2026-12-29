@@ -1,6 +1,6 @@
 # Decision Radar
 
-Decision Radar is a local prototype for reviewing assumptions against selected evidence. The example vendor and prices are fictional. The server exposes MCP tools, stores a versioned JSON journal and supplies a Prefab dashboard. This is **not yet the complete assignment demo**: the Session 3 agent has not been integrated, no public demo source has been configured or verified, and the Prefab view has not been visually verified in a supported host. No recording, LLM logs, repository publication, or video is supplied.
+Decision Radar is a local prototype for reviewing assumptions against selected evidence. The example vendor and prices are fictional. The server exposes MCP tools, stores a versioned JSON journal and supplies a Prefab dashboard. This is **not yet the complete assignment demo**: the Session 3 agent has not been integrated and no public demo source has been configured or verified. No recording, LLM logs, or video is supplied.
 
 ## Setup
 
@@ -19,6 +19,44 @@ The server uses FastMCP 3.1.1 and Prefab 0.15.0. For an MCP host supporting MCP 
 python -m decision_radar.cli seed
 python -m decision_radar.cli review
 ```
+
+## Docker (stdio MCP server)
+
+With Docker Desktop or another working Linux Docker engine, build the image and seed a named volume with the fictional example. The seed command previews the record and requires typing `APPROVE`:
+
+```powershell
+docker build -t decision-radar:local .
+docker run --rm -it --mount type=volume,source=decision-radar-data,target=/data --entrypoint python decision-radar:local -m decision_radar.cli seed
+```
+
+The image runs as a non-root user. The named volume persists `/data/decisions.json` between containers; the image does not contain your local store or credentials. A new named volume is initialized from the image's writable `/data` directory. If using a bind mount instead, ensure the directory is writable by UID/GID 10001. Do not mount a sensitive store merely to test the example.
+
+Configure an MCP host that supports launching stdio servers with this entry (merge it into that host's configuration):
+
+```json
+{
+  "mcpServers": {
+    "decision-radar": {
+      "command": "docker",
+      "args": ["run", "--rm", "-i", "--mount", "type=volume,source=decision-radar-data,target=/data", "decision-radar:local"]
+    }
+  }
+}
+```
+
+Use `-i`, not a TTY, for the MCP stdio protocol. The container defaults to read-only. To enable a trusted host to write, insert `"-e", "RADAR_WRITABLE=1"` before the image name; this does **not** implement human approval. Likewise, pass `"-e", "RADAR_ALLOWED_URLS=https://your-approved-source.example/pricing.json"` before the image name to permit an exact source. Multiple URLs are newline-separated. The example URL is a placeholder. The container must have network and DNS access to the approved public HTTPS source.
+
+After building the image, run the opt-in integration test from an environment with the project and test dependencies installed and access to Docker:
+
+```powershell
+$env:RADAR_DOCKER_TESTS = '1'
+python -m pytest -q tests/test_docker_integration.py
+Remove-Item Env:RADAR_DOCKER_TESTS
+```
+
+The test uses a uniquely named temporary Docker volume and removes it after the test. It checks stdio discovery, CRUD, persistence across container restarts, read-only denial, a private-address fetch rejection, and the structured dashboard response. It does not verify a live public source or visual rendering. By default this test is skipped in the ordinary suite.
+
+On 2026-12-29, the Prefab dashboard was visually checked with the synthetic Orbit example in the official MCP Apps `basic-host` reference host (ext-apps commit `28501ce9f6db6f3adf170915ebdbb2dac6915da3`). That check used a temporary read-only **local Python HTTP server**, not the container or a conversational agent. Docker Desktop's engine timed out in that environment, so the image build and container integration test still require a working Docker engine. The reference host test does not establish that the Docker setup works.
 
 Both commands print the complete proposed change and require typing `APPROVE` before saving. To use the example, host `examples/orbit-pricing.json` at a publicly accessible HTTPS URL, update the synthetic example's `source_url` to that URL **before seeding**, and add the exact URL to `RADAR_ALLOWED_URLS`. `example.com` is a placeholder, not a working source. A source must serve `application/json` with a `price` object containing `amount`, `currency`, `unit`, and `period`. The fixture is not a live fetch.
 
