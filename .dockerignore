@@ -1,0 +1,8 @@
+*
+!pyproject.toml
+!src/
+!src/**
+!examples/
+!examples/**
+**/__pycache__/
+**/*.pyc
